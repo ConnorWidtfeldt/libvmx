@@ -1266,13 +1266,52 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 	return len;
 }
 
+inline void VMX_FillPlanePadding(BYTE* data, int stride, int width, int height, int bytesPerSample)
+{
+	const int strideBytes = stride * bytesPerSample;
+	const int validBytes = width * bytesPerSample;
+
+	//The transform consumes the aligned stride and a complete slice.
+	if (validBytes < strideBytes)
+	{
+		BYTE* row = data;
+		for (int y = 0; y < height; y++)
+		{
+			VMX_RepeatLastUnit(row, strideBytes, validBytes, bytesPerSample);
+			row += strideBytes;
+		}
+	}
+
+	if (height < VMX_SLICE_HEIGHT)
+	{
+		BYTE* row = data + (height * strideBytes);
+		for (int y = height; y < VMX_SLICE_HEIGHT; y++)
+		{
+			memcpy(row, row - strideBytes, strideBytes);
+			row += strideBytes;
+		}
+	}
+}
+
 inline void VMX_EncodePlane(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
+	int height = s->PixelSize.height;
+	if (instance->Format == VMX_FORMAT_INTERLACED)
+	{
+		height = s->PixelSizeInterlaced.height;
+	}
+	VMX_FillPlanePadding(pPlane->Data + s->Offset[pPlane->Index], pPlane->Stride, pPlane->Size.width, height, 1);
 	VMX_EncodePlaneInternal(instance, pPlane, s);
 }
 
 inline void VMX_EncodePlane16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
+	int height = s->PixelSize.height;
+	if (instance->Format == VMX_FORMAT_INTERLACED)
+	{
+		height = s->PixelSizeInterlaced.height;
+	}
+	VMX_FillPlanePadding(pPlane->Data + s->Offset16[pPlane->Index], pPlane->Stride, pPlane->Size.width, height, 2);
 	VMX_EncodePlaneInternal16(instance, pPlane, s);
 }
 

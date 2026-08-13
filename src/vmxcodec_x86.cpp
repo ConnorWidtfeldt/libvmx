@@ -1887,26 +1887,31 @@ void VMX_EncodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 
 void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
 {
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(src, srcStride, size, &alignedSrc, &alignedStride, 64, 2);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, src, srcStride, size, 2);
-
-	BYTE* pSrc = alignedSrc;
+	BYTE* pSrc = src;
 	BYTE* pY = ydst;
 	BYTE* pU = udst;
 	BYTE* pV = vdst;
+	const int rowBytes = size.width * 2;
 
 	__m128i yShuffle = _mm_set_epi8(15, 11, 7, 3, 13, 9, 5, 1, 14, 12, 10, 8, 6, 4, 2, 0);
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 64)
+		for (int x = 0; x < rowBytes; x += 64)
 		{
-			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
-			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & pSrc[x + 16]);
-			__m128i uyvy3 = _mm_loadu_si128((__m128i*) & pSrc[x + 32]);
-			__m128i uyvy4 = _mm_loadu_si128((__m128i*) & pSrc[x + 48]);
+			alignas(16) BYTE srcTail[64];
+			const BYTE* block = &pSrc[x];
+			const bool tail = (x + 64) > rowBytes;
+			if (tail)
+			{
+				VMX_CopyAndRepeatLastUnit(srcTail, 64, block, rowBytes - x, 4);
+				block = srcTail;
+			}
+
+			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & block[0]); //Combined uy/vy pairs
+			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & block[16]);
+			__m128i uyvy3 = _mm_loadu_si128((__m128i*) & block[32]);
+			__m128i uyvy4 = _mm_loadu_si128((__m128i*) & block[48]);
 
 			uyvy1 = _mm_shuffle_epi8(uyvy1, yShuffle); //yyyyyyyy uuuuvvvv
 			uyvy2 = _mm_shuffle_epi8(uyvy2, yShuffle); //yyyyyyyy uuuuvvvv
@@ -1916,31 +1921,44 @@ void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 			__m128i y1 = _mm_unpacklo_epi64(uyvy1, uyvy2);
 			__m128i y2 = _mm_unpacklo_epi64(uyvy3, uyvy4);
 
-			_mm_storeu_si128((__m128i*) & pY[0], y1);
-			pY += 16;
-			_mm_storeu_si128((__m128i*) & pY[0], y2);
-			pY += 16;
-
 			__m128i uv1 = _mm_unpackhi_epi32(uyvy1, uyvy2); //uuuuuuuuvvvvvvvv
 			__m128i uv2 = _mm_unpackhi_epi32(uyvy3, uyvy4); //uuuuuuuuvvvvvvvv
 
 			__m128i u = _mm_unpacklo_epi64(uv1, uv2);
 			__m128i v = _mm_unpackhi_epi64(uv1, uv2);
 
-			_mm_storeu_si128((__m128i*) & pU[0], u);
-			_mm_storeu_si128((__m128i*) & pV[0], v);
+			if (!tail)
+			{
+				_mm_storeu_si128((__m128i*) & pY[0], y1);
+				_mm_storeu_si128((__m128i*) & pY[16], y2);
+				_mm_storeu_si128((__m128i*) & pU[0], u);
+				_mm_storeu_si128((__m128i*) & pV[0], v);
+			}
+			else
+			{
+				alignas(16) BYTE yTail[32];
+				alignas(16) BYTE uTail[16];
+				alignas(16) BYTE vTail[16];
+				_mm_store_si128((__m128i*) & yTail[0], y1);
+				_mm_store_si128((__m128i*) & yTail[16], y2);
+				_mm_store_si128((__m128i*)uTail, u);
+				_mm_store_si128((__m128i*)vTail, v);
+				VMX_CopyBounded(pY, yTail, ystride - (x >> 1), 32);
+				VMX_CopyBounded(pU, uTail, ustride - (x >> 2), 16);
+				VMX_CopyBounded(pV, vTail, vstride - (x >> 2), 16);
+			}
+			pY += 32;
 			pU += 16;
 			pV += 16;
 		}
 		ydst += ystride;
 		udst += ustride;
 		vdst += vstride;
-		pSrc += alignedStride;
+		pSrc += srcStride;
 		pY = ydst;
 		pU = udst;
 		pV = vdst;
 	}
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, srcStride);
 }
 
 
@@ -1962,26 +1980,31 @@ void VMX_A16ToPlanar(BYTE* src, int srcStride, BYTE* adst, int astride, VMX_SIZE
 
 void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
 {
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(src, srcStride, size, &alignedSrc, &alignedStride, 64, 2);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, src, srcStride, size, 2);
-
-	BYTE* pSrc = alignedSrc;
+	BYTE* pSrc = src;
 	BYTE* pY = ydst;
 	BYTE* pU = udst;
 	BYTE* pV = vdst;
+	const int rowBytes = size.width * 2;
 
 	__m128i yShuffle = _mm_set_epi8(14, 10, 6, 2, 12, 8, 4, 0, 15, 13, 11, 9, 7, 5, 3, 1);
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 64)
+		for (int x = 0; x < rowBytes; x += 64)
 		{
-			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
-			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & pSrc[x + 16]);
-			__m128i uyvy3 = _mm_loadu_si128((__m128i*) & pSrc[x + 32]);
-			__m128i uyvy4 = _mm_loadu_si128((__m128i*) & pSrc[x + 48]);
+			alignas(16) BYTE srcTail[64];
+			const BYTE* block = &pSrc[x];
+			const bool tail = (x + 64) > rowBytes;
+			if (tail)
+			{
+				VMX_CopyAndRepeatLastUnit(srcTail, 64, block, rowBytes - x, 4);
+				block = srcTail;
+			}
+
+			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & block[0]); //Combined uy/vy pairs
+			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & block[16]);
+			__m128i uyvy3 = _mm_loadu_si128((__m128i*) & block[32]);
+			__m128i uyvy4 = _mm_loadu_si128((__m128i*) & block[48]);
 
 			uyvy1 = _mm_shuffle_epi8(uyvy1, yShuffle); //yyyyyyyy uuuuvvvv
 			uyvy2 = _mm_shuffle_epi8(uyvy2, yShuffle); //yyyyyyyy uuuuvvvv
@@ -1991,31 +2014,44 @@ void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 			__m128i y1 = _mm_unpacklo_epi64(uyvy1, uyvy2);
 			__m128i y2 = _mm_unpacklo_epi64(uyvy3, uyvy4);
 
-			_mm_storeu_si128((__m128i*) & pY[0], y1);
-			pY += 16;
-			_mm_storeu_si128((__m128i*) & pY[0], y2);
-			pY += 16;
-
 			__m128i uv1 = _mm_unpackhi_epi32(uyvy1, uyvy2); //uuuuuuuuvvvvvvvv
 			__m128i uv2 = _mm_unpackhi_epi32(uyvy3, uyvy4); //uuuuuuuuvvvvvvvv
 
 			__m128i u = _mm_unpacklo_epi64(uv1, uv2);
 			__m128i v = _mm_unpackhi_epi64(uv1, uv2);
 
-			_mm_storeu_si128((__m128i*) & pU[0], u);
-			_mm_storeu_si128((__m128i*) & pV[0], v);
+			if (!tail)
+			{
+				_mm_storeu_si128((__m128i*) & pY[0], y1);
+				_mm_storeu_si128((__m128i*) & pY[16], y2);
+				_mm_storeu_si128((__m128i*) & pU[0], u);
+				_mm_storeu_si128((__m128i*) & pV[0], v);
+			}
+			else
+			{
+				alignas(16) BYTE yTail[32];
+				alignas(16) BYTE uTail[16];
+				alignas(16) BYTE vTail[16];
+				_mm_store_si128((__m128i*) & yTail[0], y1);
+				_mm_store_si128((__m128i*) & yTail[16], y2);
+				_mm_store_si128((__m128i*)uTail, u);
+				_mm_store_si128((__m128i*)vTail, v);
+				VMX_CopyBounded(pY, yTail, ystride - (x >> 1), 32);
+				VMX_CopyBounded(pU, uTail, ustride - (x >> 2), 16);
+				VMX_CopyBounded(pV, vTail, vstride - (x >> 2), 16);
+			}
+			pY += 32;
 			pU += 16;
 			pV += 16;
 		}
 		ydst += ystride;
 		udst += ustride;
 		vdst += vstride;
-		pSrc += alignedStride;
+		pSrc += srcStride;
 		pY = ydst;
 		pU = udst;
 		pV = vdst;
 	}
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, srcStride);
 }
 
 
@@ -2029,24 +2065,28 @@ void VMX_P216ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, 
 	}
 
 	//UV Plane
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(srcUV, srcStrideUV, size, &alignedSrc, &alignedStride, 32, 2);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, srcUV, srcStrideUV, size, 2);
-
-	BYTE* pSrc = alignedSrc;
+	BYTE* pSrc = srcUV;
 	BYTE* pU = udst;
 	BYTE* pV = vdst;
+	const int rowBytes = size.width * 2;
 
 	__m128i uShuffle = _mm_set_epi8(-1, -1, -1, -1, -1, -1, -1, -1, 13, 12, 9, 8, 5, 4, 1, 0);
 	__m128i vShuffle = _mm_set_epi8(-1, -1, -1, -1, -1, -1, -1, -1, 15, 14, 11, 10, 7, 6, 3, 2);
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 32)
+		for (int x = 0; x < rowBytes; x += 32)
 		{
-			__m128i uv1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //uuvvuuvvuuvvuuvv
-			__m128i uv2 = _mm_loadu_si128((__m128i*) & pSrc[x + 16]);
+			alignas(16) BYTE srcTail[32];
+			const BYTE* block = &pSrc[x];
+			const bool tail = (x + 32) > rowBytes;
+			if (tail)
+			{
+				VMX_CopyAndRepeatLastUnit(srcTail, 32, block, rowBytes - x, 4);
+				block = srcTail;
+			}
+			__m128i uv1 = _mm_loadu_si128((__m128i*) & block[0]); //uuvvuuvvuuvvuuvv
+			__m128i uv2 = _mm_loadu_si128((__m128i*) & block[16]);
 
 			__m128i u1 = _mm_shuffle_epi8(uv1, uShuffle);
 			__m128i u2 = _mm_slli_si128(_mm_shuffle_epi8(uv2, uShuffle), 8);
@@ -2057,19 +2097,30 @@ void VMX_P216ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, 
 			__m128i u = _mm_or_si128(u1, u2);
 			__m128i v = _mm_or_si128(v1, v2);
 
-			_mm_storeu_si128((__m128i*) & pU[0], u);
-			_mm_storeu_si128((__m128i*) & pV[0], v);
+			if (!tail)
+			{
+				_mm_storeu_si128((__m128i*) & pU[0], u);
+				_mm_storeu_si128((__m128i*) & pV[0], v);
+			}
+			else
+			{
+				alignas(16) BYTE uTail[16];
+				alignas(16) BYTE vTail[16];
+				_mm_store_si128((__m128i*)uTail, u);
+				_mm_store_si128((__m128i*)vTail, v);
+				VMX_CopyBounded(pU, uTail, ustride - (x >> 1), 16);
+				VMX_CopyBounded(pV, vTail, vstride - (x >> 1), 16);
+			}
 
 			pU += 16;
 			pV += 16;
 		}
 		udst += ustride;
 		vdst += vstride;
-		pSrc += alignedStride;
+		pSrc += srcStrideUV;
 		pU = udst;
 		pV = vdst;
 	}
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, srcStrideUV);
 }
 
 
@@ -2091,26 +2142,41 @@ void VMX_PlanarToA16(BYTE* asrc, int astride, BYTE* dst, int dstStride, VMX_SIZE
 
 void VMX_PlanarToUYVY(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vsrc, int vstride, BYTE* dst, int dstStride, VMX_SIZE size)
 {
-	BYTE* alignedDst;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(dst, dstStride, size, &alignedDst, &alignedStride, 64, 2);
-
-	BYTE* pDst = alignedDst;
+	BYTE* pDst = dst;
 	BYTE* pY = ysrc;
 	BYTE* pU = usrc;
 	BYTE* pV = vsrc;
+	const int rowBytes = size.width * 2;
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x+=64)
+		for (int x = 0; x < rowBytes; x += 64)
 		{
-			__m128i y1 = _mm_loadu_si128((__m128i*) & pY[0]);
+			const int remainingPixels = size.width - (x >> 1);
+			const bool tail = remainingPixels < 32;
+			alignas(16) BYTE yTail[32];
+			alignas(16) BYTE uTail[16];
+			alignas(16) BYTE vTail[16];
+			const BYTE* blockY = pY;
+			const BYTE* blockU = pU;
+			const BYTE* blockV = pV;
+			if (tail)
+			{
+				VMX_CopyAndRepeatLastUnit(yTail, 32, blockY, remainingPixels, 1);
+				VMX_CopyAndRepeatLastUnit(uTail, 16, blockU, remainingPixels >> 1, 1);
+				VMX_CopyAndRepeatLastUnit(vTail, 16, blockV, remainingPixels >> 1, 1);
+				blockY = yTail;
+				blockU = uTail;
+				blockV = vTail;
+			}
+
+			__m128i y1 = _mm_loadu_si128((__m128i*) & blockY[0]);
 			pY += 16;
-			__m128i y2 = _mm_loadu_si128((__m128i*) & pY[0]);
+			__m128i y2 = _mm_loadu_si128((__m128i*) & blockY[16]);
 			pY += 16;
 
-			__m128i u1 = _mm_loadu_si128((__m128i*) & pU[0]);
-			__m128i v1 = _mm_loadu_si128((__m128i*) & pV[0]);
+			__m128i u1 = _mm_loadu_si128((__m128i*)blockU);
+			__m128i v1 = _mm_loadu_si128((__m128i*)blockV);
 			pU += 16;
 			pV += 16;
 
@@ -2122,10 +2188,22 @@ void VMX_PlanarToUYVY(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 			__m128i y5 = _mm_unpacklo_epi8(uv2, y2);
 			__m128i y6 = _mm_unpackhi_epi8(uv2, y2);
 
-			_mm_storeu_si128((__m128i*) & pDst[x], y3);
-			_mm_storeu_si128((__m128i*) & pDst[x + 16], y4);
-			_mm_storeu_si128((__m128i*) & pDst[x + 32], y5);
-			_mm_storeu_si128((__m128i*) & pDst[x + 48], y6);
+			if (!tail)
+			{
+				_mm_storeu_si128((__m128i*) & pDst[x], y3);
+				_mm_storeu_si128((__m128i*) & pDst[x + 16], y4);
+				_mm_storeu_si128((__m128i*) & pDst[x + 32], y5);
+				_mm_storeu_si128((__m128i*) & pDst[x + 48], y6);
+			}
+			else
+			{
+				alignas(16) BYTE dstTail[64];
+				_mm_store_si128((__m128i*) & dstTail[0], y3);
+				_mm_store_si128((__m128i*) & dstTail[16], y4);
+				_mm_store_si128((__m128i*) & dstTail[32], y5);
+				_mm_store_si128((__m128i*) & dstTail[48], y6);
+				memcpy(&pDst[x], dstTail, rowBytes - x);
+			}
 		}
 		ysrc += ystride;
 		usrc += ustride;
@@ -2133,9 +2211,8 @@ void VMX_PlanarToUYVY(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 		pY = ysrc;
 		pU = usrc;
 		pV = vsrc;
-		pDst += alignedStride;
+		pDst += dstStride;
 	}
-	VMX_CopyFromAlignedStrideBufferAndFree(alignedDst, alignedStride, dst, dstStride, size, 2);
 }
 
 
@@ -2149,36 +2226,55 @@ void VMX_PlanarToP216(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 	}
 
 	//UV Plane
-	BYTE* alignedDst;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(dstUV, dstStrideUV, size, &alignedDst, &alignedStride, 32, 2);
-
-	BYTE* pDst = alignedDst;
+	BYTE* pDst = dstUV;
 	BYTE* pU = usrc;
 	BYTE* pV = vsrc;
+	const int rowBytes = size.width * 2;
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 32)
+		for (int x = 0; x < rowBytes; x += 32)
 		{
-			__m128i u = _mm_loadu_si128((__m128i*) & pU[0]);
-			__m128i v = _mm_loadu_si128((__m128i*) & pV[0]);
+			const int remainingPixels = (rowBytes - x) >> 1;
+			const bool tail = remainingPixels < 16;
+			alignas(16) BYTE uTail[16];
+			alignas(16) BYTE vTail[16];
+			const BYTE* blockU = pU;
+			const BYTE* blockV = pV;
+			if (tail)
+			{
+				VMX_CopyAndRepeatLastUnit(uTail, 16, blockU, remainingPixels, 2);
+				VMX_CopyAndRepeatLastUnit(vTail, 16, blockV, remainingPixels, 2);
+				blockU = uTail;
+				blockV = vTail;
+			}
+			__m128i u = _mm_loadu_si128((__m128i*)blockU);
+			__m128i v = _mm_loadu_si128((__m128i*)blockV);
 
 			__m128i uv1 = _mm_unpacklo_epi16(u, v);
 			__m128i uv2 = _mm_unpackhi_epi16(u, v);
 
-			_mm_storeu_si128((__m128i*) & pDst[x], uv1);
-			_mm_storeu_si128((__m128i*) & pDst[x + 16], uv2);
+			if (!tail)
+			{
+				_mm_storeu_si128((__m128i*) & pDst[x], uv1);
+				_mm_storeu_si128((__m128i*) & pDst[x + 16], uv2);
+			}
+			else
+			{
+				alignas(16) BYTE dstTail[32];
+				_mm_store_si128((__m128i*) & dstTail[0], uv1);
+				_mm_store_si128((__m128i*) & dstTail[16], uv2);
+				memcpy(&pDst[x], dstTail, rowBytes - x);
+			}
 			pU += 16;
 			pV += 16;
 		}
 		usrc += ustride;
 		vsrc += vstride;
-		pDst += alignedStride;
+		pDst += dstStrideUV;
 		pU = usrc;
 		pV = vsrc;
 	}
-	VMX_CopyFromAlignedStrideBufferAndFree(alignedDst, alignedStride, dstUV, dstStrideUV, size, 2);
 }
 
 void VMX_NV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
@@ -2190,23 +2286,26 @@ void VMX_NV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, 
 		ydst += ystride;
 	}
 
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_SIZE uvSize = { size.width, size.height >> 1 };
-	VMX_CreateAlignedStrideBuffer(srcUV, srcStrideUV, uvSize, &alignedSrc, &alignedStride, 16, 1);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, srcUV, srcStrideUV, uvSize, 1);
+	VMX_SIZE uvSize = { size.width, (size.height + 1) >> 1 };
 
 	BYTE* pU = udst;
 	BYTE* pV = vdst;
 
-	BYTE* pSrc = alignedSrc;
+	BYTE* pSrc = srcUV;
 
 	//UV Plane
 	int height = uvSize.height;
 	int width = uvSize.width;
 	for (int y = 0; y < height; y++) {
 		for (int x = 0; x < width; x += 16) {
-			__m128i uv = _mm_loadu_si128((__m128i*) & pSrc[x]); //uvuvuvuvuvuvuvuv
+			alignas(16) BYTE srcTail[16];
+			const BYTE* block = &pSrc[x];
+			if ((x + 16) > width)
+			{
+				VMX_CopyAndRepeatLastUnit(srcTail, 16, block, width - x, 2);
+				block = srcTail;
+			}
+			__m128i uv = _mm_loadu_si128((__m128i*)block); //uvuvuvuvuvuvuvuv
 			uv = _mm_shuffle_epi8(uv, _mm_set_epi8(15, 13, 11, 9, 7, 5, 3, 1, 14, 12, 10, 8, 6, 4, 2, 0)); //uuuuuuuuvvvvvvvv
 			_mm_storel_epi64((__m128i*) & pU[0], uv);
 			_mm_storel_epi64((__m128i*) & pU[ustride], uv);
@@ -2216,7 +2315,7 @@ void VMX_NV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, 
 			pU += 8;
 			pV += 8;
 		}
-		pSrc += alignedStride;
+		pSrc += srcStrideUV;
 		udst += ustride;
 		udst += ustride;
 		vdst += vstride;
@@ -2225,7 +2324,6 @@ void VMX_NV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, 
 		pV = vdst;
 	}
 
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, srcStrideUV);
 }
 
 
@@ -2242,7 +2340,7 @@ void VMX_YV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcU, int srcStrideU, BY
 		pY += ystride;
 	}	
 
-	int height = size.height >> 1;
+	int height = (size.height + 1) >> 1;
 	int width = size.width >> 1;
 
 	//V Plane
@@ -2266,26 +2364,41 @@ void VMX_YV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcU, int srcStrideU, BY
 
 void VMX_PlanarToYUY2(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vsrc, int vstride, BYTE* dst, int dstStride, VMX_SIZE size)
 {
-	BYTE* alignedDst;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(dst, dstStride, size, &alignedDst, &alignedStride, 64, 2);
-
-	BYTE* pDst = alignedDst;
+	BYTE* pDst = dst;
 	BYTE* pY = ysrc;
 	BYTE* pU = usrc;
 	BYTE* pV = vsrc;
+	const int rowBytes = size.width * 2;
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 64)
+		for (int x = 0; x < rowBytes; x += 64)
 		{
-			__m128i y1 = _mm_loadu_si128((__m128i*) & pY[0]);
+			const int remainingPixels = size.width - (x >> 1);
+			const bool tail = remainingPixels < 32;
+			alignas(16) BYTE yTail[32];
+			alignas(16) BYTE uTail[16];
+			alignas(16) BYTE vTail[16];
+			const BYTE* blockY = pY;
+			const BYTE* blockU = pU;
+			const BYTE* blockV = pV;
+			if (tail)
+			{
+				VMX_CopyAndRepeatLastUnit(yTail, 32, blockY, remainingPixels, 1);
+				VMX_CopyAndRepeatLastUnit(uTail, 16, blockU, remainingPixels >> 1, 1);
+				VMX_CopyAndRepeatLastUnit(vTail, 16, blockV, remainingPixels >> 1, 1);
+				blockY = yTail;
+				blockU = uTail;
+				blockV = vTail;
+			}
+
+			__m128i y1 = _mm_loadu_si128((__m128i*) & blockY[0]);
 			pY += 16;
-			__m128i y2 = _mm_loadu_si128((__m128i*) & pY[0]);
+			__m128i y2 = _mm_loadu_si128((__m128i*) & blockY[16]);
 			pY += 16;
 
-			__m128i u1 = _mm_loadu_si128((__m128i*) & pU[0]);
-			__m128i v1 = _mm_loadu_si128((__m128i*) & pV[0]);
+			__m128i u1 = _mm_loadu_si128((__m128i*)blockU);
+			__m128i v1 = _mm_loadu_si128((__m128i*)blockV);
 			pU += 16;
 			pV += 16;
 
@@ -2297,10 +2410,22 @@ void VMX_PlanarToYUY2(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 			__m128i y5 = _mm_unpacklo_epi8(y2, uv2);
 			__m128i y6 = _mm_unpackhi_epi8(y2, uv2);
 
-			_mm_storeu_si128((__m128i*) & pDst[x], y3);
-			_mm_storeu_si128((__m128i*) & pDst[x + 16], y4);
-			_mm_storeu_si128((__m128i*) & pDst[x + 32], y5);
-			_mm_storeu_si128((__m128i*) & pDst[x + 48], y6);
+			if (!tail)
+			{
+				_mm_storeu_si128((__m128i*) & pDst[x], y3);
+				_mm_storeu_si128((__m128i*) & pDst[x + 16], y4);
+				_mm_storeu_si128((__m128i*) & pDst[x + 32], y5);
+				_mm_storeu_si128((__m128i*) & pDst[x + 48], y6);
+			}
+			else
+			{
+				alignas(16) BYTE dstTail[64];
+				_mm_store_si128((__m128i*) & dstTail[0], y3);
+				_mm_store_si128((__m128i*) & dstTail[16], y4);
+				_mm_store_si128((__m128i*) & dstTail[32], y5);
+				_mm_store_si128((__m128i*) & dstTail[48], y6);
+				memcpy(&pDst[x], dstTail, rowBytes - x);
+			}
 		}
 		ysrc += ystride;
 		usrc += ustride;
@@ -2308,9 +2433,8 @@ void VMX_PlanarToYUY2(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 		pY = ysrc;
 		pU = usrc;
 		pV = vsrc;
-		pDst += alignedStride;
+		pDst += dstStride;
 	}
-	VMX_CopyFromAlignedStrideBufferAndFree(alignedDst, alignedStride, dst, dstStride, size, 2);
 }
 
 inline void GetIntFrom2MagSignMinus1V_128(__m128i* input)
@@ -3459,66 +3583,75 @@ static inline void VMX_ConvertBGRXBlockUYVY(__m128i* mInput, BYTE * pDst, ShortR
 }
 int VMX_BGRXToUYVYConditionalInternal(BYTE* pSrc, BYTE* pSrcPrev, int srcStride, BYTE* pDst, int iStride, VMX_SIZE sz, const ShortRGB* colorTables)
 {
-	__m128i* mInput = (__m128i*)pSrc;
-	__m128i* mInputPrev = (__m128i*)pSrcPrev;
-
 	int width = sz.width;
 	int height = sz.height;
 	int changed = 0;
 
-	BYTE* pDstUYVY = pDst;
 	for (int y = 0; y < height; y++)
 	{
 		for (int x = 0; x < width; x += 16)
 		{
-			changed += VMX_ConvertBGRXBlockUYVYConditional(mInput, mInputPrev, pDstUYVY, colorTables[0], colorTables[1], colorTables[2]);
-			mInput += 4;
-			mInputPrev += 4;
-			pDstUYVY += 32;
+			const int remaining = width - x;
+			if (remaining >= 16)
+			{
+				changed += VMX_ConvertBGRXBlockUYVYConditional(
+					(__m128i*)&pSrc[x * 4], (__m128i*)&pSrcPrev[x * 4],
+					&pDst[x * 2], colorTables[0], colorTables[1], colorTables[2]);
+			}
+			else
+			{
+				alignas(16) BYTE srcTail[64];
+				alignas(16) BYTE prevTail[64];
+				alignas(16) BYTE dstTail[32];
+				VMX_CopyAndRepeatLastUnit(srcTail, 64, &pSrc[x * 4], remaining * 4, 4);
+				VMX_CopyAndRepeatLastUnit(prevTail, 64, &pSrcPrev[x * 4], remaining * 4, 4);
+				int tailChanged = VMX_ConvertBGRXBlockUYVYConditional(
+					(__m128i*)srcTail, (__m128i*)prevTail,
+					dstTail, colorTables[0], colorTables[1], colorTables[2]);
+				if (tailChanged)
+				{
+					memcpy(&pDst[x * 2], dstTail, remaining * 2);
+				}
+				changed += tailChanged;
+			}
 		}
 		pSrc += srcStride;
 		pSrcPrev += srcStride;
-		mInput = (__m128i*)pSrc;
-		mInputPrev = (__m128i*)pSrcPrev;
-
 		pDst += iStride;
-		pDstUYVY = pDst;
 	}
 	if (changed) return 1;
 	return 0;
 }
 void VMX_BGRXToUYVYInternal(BYTE* pSrc, int srcStride, BYTE* pDst, int iStride, VMX_SIZE sz, const ShortRGB* colorTables)
 {
-	__m128i* mInput = (__m128i*)pSrc;
 	int width = sz.width;
 	int height = sz.height;
 
-	BYTE* pDstUYVY = pDst;
 	for (int y = 0; y < height; y++)
 	{
 		for (int x = 0; x < width; x += 16)
 		{
-			VMX_ConvertBGRXBlockUYVY(mInput, pDstUYVY, colorTables[0], colorTables[1], colorTables[2]);
-			mInput += 4;
-			pDstUYVY += 32;
+			const int remaining = width - x;
+			if (remaining >= 16)
+			{
+				VMX_ConvertBGRXBlockUYVY((__m128i*)&pSrc[x * 4], &pDst[x * 2], colorTables[0], colorTables[1], colorTables[2]);
+			}
+			else
+			{
+				alignas(16) BYTE srcTail[64];
+				alignas(16) BYTE dstTail[32];
+				VMX_CopyAndRepeatLastUnit(srcTail, 64, &pSrc[x * 4], remaining * 4, 4);
+				VMX_ConvertBGRXBlockUYVY((__m128i*)srcTail, dstTail, colorTables[0], colorTables[1], colorTables[2]);
+				memcpy(&pDst[x * 2], dstTail, remaining * 2);
+			}
 		}
 		pSrc += srcStride;
-		mInput = (__m128i*)pSrc;
-
 		pDst += iStride;
-		pDstUYVY = pDst;
 	}
 }
 
 void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ShortRGB * colorTables)
 {
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(pSrc, srcStride, sz, &alignedSrc, &alignedStride, 64, 4);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, pSrc, srcStride, sz, 4);
-
-	BYTE* aSrc = alignedSrc;
-	__m128i* mInput = (__m128i*)aSrc;
 	int width = sz.width;
 	int height = sz.height;
 
@@ -3530,15 +3663,31 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 	{
 		for (int x = 0; x < width; x += 16)
 		{
-			VMX_ConvertBGRABlock(mInput, pY, pU, pV, pA, colorTables[0], colorTables[1], colorTables[2]);
-			mInput += 4;
+			const int remaining = width - x;
+			if (remaining >= 16)
+			{
+				VMX_ConvertBGRABlock((__m128i*)&pSrc[x * 4], pY, pU, pV, pA, colorTables[0], colorTables[1], colorTables[2]);
+			}
+			else
+			{
+				alignas(16) BYTE srcTail[64];
+				alignas(16) BYTE yTail[16];
+				alignas(16) BYTE uTail[8];
+				alignas(16) BYTE vTail[8];
+				alignas(16) BYTE aTail[16];
+				VMX_CopyAndRepeatLastUnit(srcTail, 64, &pSrc[x * 4], remaining * 4, 4);
+				VMX_ConvertBGRABlock((__m128i*)srcTail, yTail, uTail, vTail, aTail, colorTables[0], colorTables[1], colorTables[2]);
+				VMX_CopyBounded(pY, yTail, iStrideY - x, 16);
+				VMX_CopyBounded(pU, uTail, iStrideU - (x >> 1), 8);
+				VMX_CopyBounded(pV, vTail, iStrideV - (x >> 1), 8);
+				VMX_CopyBounded(pA, aTail, iStrideA - x, 16);
+			}
 			pY += 16;
 			pU += 8;
 			pV += 8;
 			pA += 16;
 		}
-		aSrc += alignedStride;
-		mInput = (__m128i*)aSrc;
+		pSrc += srcStride;
 
 		pDstY += iStrideY;
 		pDstU += iStrideU;
@@ -3550,19 +3699,12 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 		pV = pDstV;
 		pA = pDstA;
 	}
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, srcStride);
 }
 
 void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
 {
-	BYTE* alignedDst;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(pDst, dstStride, sz, &alignedDst, &alignedStride, 64, 4);
-
 	int width = sz.width;
 	int height = sz.height;
-
-	BYTE* aDst = alignedDst;
 
 	BYTE* pY = pSrcY;
 	BYTE* pU = pSrcU;
@@ -3573,15 +3715,39 @@ void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYT
 
 	for (int y = 0; y < height; y++)
 	{
-		BYTE* d = aDst;
+		BYTE* d = pDst;
 		for (int x = 0; x < width; x += 16)
 		{
+			const int remaining = width - x;
+			const bool tail = remaining < 16;
+			alignas(16) BYTE yTail[16];
+			alignas(16) BYTE uTail[8];
+			alignas(16) BYTE vTail[8];
+			alignas(16) BYTE aTail[16];
+			alignas(16) BYTE dstTail[64];
+			const BYTE* blockY = pY;
+			const BYTE* blockU = pU;
+			const BYTE* blockV = pV;
+			const BYTE* blockA = pA;
+			BYTE* blockDst = d;
+			if (tail)
+			{
+				VMX_CopyAndRepeatLastUnit(yTail, 16, blockY, remaining, 1);
+				VMX_CopyAndRepeatLastUnit(uTail, 8, blockU, remaining >> 1, 1);
+				VMX_CopyAndRepeatLastUnit(vTail, 8, blockV, remaining >> 1, 1);
+				VMX_CopyAndRepeatLastUnit(aTail, 16, blockA, remaining, 1);
+				blockY = yTail;
+				blockU = uTail;
+				blockV = vTail;
+				blockA = aTail;
+				blockDst = dstTail;
+			}
 
 			//Load 16 pixels from Y plane, 8 pixels each from U and V
-			__m128i yLine = _mm_loadu_si128((__m128i*)pY);
-			__m128i u = _mm_loadl_epi64((__m128i*)pU);
-			__m128i v = _mm_loadl_epi64((__m128i*)pV);
-			__m128i aLine = _mm_loadu_si128((__m128i*)pA);
+			__m128i yLine = _mm_loadu_si128((__m128i*)blockY);
+			__m128i u = _mm_loadl_epi64((__m128i*)blockU);
+			__m128i v = _mm_loadl_epi64((__m128i*)blockV);
+			__m128i aLine = _mm_loadu_si128((__m128i*)blockA);
 
 			yLine = _mm_subs_epu8(yLine, _mm_set1_epi8(16));
 
@@ -3646,10 +3812,8 @@ void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYT
 			__m128i bgra0 = _mm_unpacklo_epi16(bg0, ra1);
 			__m128i bgra1 = _mm_unpackhi_epi16(bg0, ra1);
 
-			_mm_storeu_si128((__m128i*)d, bgra0);
-			d += 16;
-			_mm_storeu_si128((__m128i*)d, bgra1);
-			d += 16;
+			_mm_storeu_si128((__m128i*) & blockDst[0], bgra0);
+			_mm_storeu_si128((__m128i*) & blockDst[16], bgra1);
 
 			/////////////////
 			//Pixel Group B
@@ -3694,10 +3858,17 @@ void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYT
 			bgra0 = _mm_unpacklo_epi16(bg0, ra1);
 			bgra1 = _mm_unpackhi_epi16(bg0, ra1);
 
-			_mm_storeu_si128((__m128i*)d, bgra0);
-			d += 16;
-			_mm_storeu_si128((__m128i*)d, bgra1);
-			d += 16;
+			_mm_storeu_si128((__m128i*) & blockDst[32], bgra0);
+			_mm_storeu_si128((__m128i*) & blockDst[48], bgra1);
+			if (tail)
+			{
+				memcpy(d, dstTail, remaining * 4);
+				d += remaining * 4;
+			}
+			else
+			{
+				d += 64;
+			}
 
 			//Output = [BGRA BGRA BGRA BGRA] [BGRA BGRA BGRA BGRA]
 			pY += 16;
@@ -3714,9 +3885,8 @@ void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYT
 		pU = pSrcU;
 		pV = pSrcV;
 		pA = pSrcA;
-		aDst += alignedStride;
+		pDst += dstStride;
 	}
-	VMX_CopyFromAlignedStrideBufferAndFree(alignedDst, alignedStride, pDst, dstStride, sz, 4);
 }
 
 float VMX_CalculatePSNR_128(BYTE* pImage1, BYTE* pImage2, int stride, int bytesPerPixel, VMX_SIZE sz)
@@ -3792,5 +3962,3 @@ float VMX_CalculatePSNR_128(BYTE* pImage1, BYTE* pImage2, int stride, int bytesP
 }
 
 #endif
-
-

@@ -632,51 +632,32 @@ if (termsToDecode > 0 && termsToDecode < 64) { \
 }
 
 
-inline void VMX_CreateAlignedStrideBuffer(BYTE* src, int srcStride, VMX_SIZE srcSize, BYTE** aligned, int* alignedStride, int alignment, int bytesPerPixel)
+inline void VMX_RepeatLastUnit(BYTE* dst, int dstBytes, int validBytes, int unitBytes)
 {
-	int w = srcSize.width;
-	int s = srcStride;
-	BYTE* p = src;
-	if (w % alignment)
+	for (int x = validBytes; x < dstBytes; x++)
 	{
-		while (w % alignment) w++;
-		s = w * bytesPerPixel;
-		p = (BYTE*)malloc(s * srcSize.height);
-	}
-	*aligned = p;
-	*alignedStride = s;
-}
-inline void VMX_CopyFromAlignedStrideBufferAndFree(BYTE* aligned, int alignedStride, BYTE* dstBuffer, int dstStride, VMX_SIZE dstSize, int bytesPerPixel)
-{
-	if (alignedStride != dstStride)
-	{
-		BYTE* pSrc = aligned;
-		for (int y = 0; y < dstSize.height; y++)
-		{
-			memcpy(dstBuffer, pSrc, dstSize.width * bytesPerPixel);
-			dstBuffer += dstStride;
-			pSrc += alignedStride;
-		}
-		free(aligned);
+		dst[x] = dst[x - unitBytes];
 	}
 }
-inline void VMX_FreeAlignedStrideBuffer(BYTE* aligned, int alignedStride, int srcStride)
+
+//Stage a partial SIMD group without crossing the source row.
+//Repeat a complete format unit to preserve packed pixel and chroma grouping.
+inline void VMX_CopyAndRepeatLastUnit(BYTE* dst, int dstBytes, const BYTE* src, int validBytes, int unitBytes)
 {
-	if (alignedStride != srcStride)
-	{
-		free(aligned);
-	}
+	memcpy(dst, src, validBytes);
+	VMX_RepeatLastUnit(dst, dstBytes, validBytes, unitBytes);
 }
-inline void VMX_CopyToAlignedStrideBuffer(BYTE* aligned, int alignedStride, BYTE* srcBuffer, int srcStride, VMX_SIZE srcSize, int bytesPerPixel)
+
+//Copy a partial SIMD result without spilling into the next row or slice.
+inline void VMX_CopyBounded(BYTE* dst, const BYTE* src, int availableBytes, int maxBytes)
 {
-	if (alignedStride != srcStride)
+	if (availableBytes > maxBytes)
 	{
-		BYTE* pDst = aligned;
-		for (int y = 0; y < srcSize.height; y++)
-		{
-			memcpy(pDst, srcBuffer, srcSize.width * bytesPerPixel);
-			srcBuffer += srcStride;
-			pDst += alignedStride;
-		}
+		availableBytes = maxBytes;
+	}
+
+	if (availableBytes > 0)
+	{
+		memcpy(dst, src, availableBytes);
 	}
 }
